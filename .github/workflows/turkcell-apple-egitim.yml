@@ -1,0 +1,44 @@
+name: Turkcell Pasaj Apple egitim indirimi
+
+# Turkcell Apple feed'indeki g:apple_price (Ogrenci ve Ogretmene fiyati) alanindan
+# egitim indirimli bilgisayarlari secip App Template 3534'un (A/B) okudugu JSON'u yayinlar.
+# Yayin: https://malpercan12.github.io/boostup-cdn/turkcell/pasaj-apple-egitim.json
+on:
+  schedule:
+    - cron: '41 */6 * * *'   # 6 saatte bir (oneriler is akisindan 18 dk sonra)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: turkcell-apple-egitim
+  cancel-in-progress: false
+
+jobs:
+  egitim:
+    runs-on: ubuntu-latest
+    steps:
+      - name: CDN reposu
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Egitim indirimli urunleri uret
+        run: |
+          mkdir -p turkcell
+          python3 scripts/turkcell_apple_egitim.py \
+            "https://www.turkcell.com.tr/datafeed/CUSTOMFEED/appletemmuzfeed.xml" \
+            turkcell/pasaj-apple-egitim.json
+
+      - name: Yayinla
+        run: |
+          git config user.name "boostup-bot"
+          git config user.email "bot@boost-up.co"
+          git add turkcell/pasaj-apple-egitim.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Turkcell Apple egitim indirimi guncellendi"
+          for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
+          exit 1
