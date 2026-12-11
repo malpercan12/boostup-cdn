@@ -18,17 +18,17 @@ from datetime import datetime, timezone
 
 FEED = "https://www.turkcell.com.tr/datafeed/CUSTOMFEED/appletemmuzfeed.xml"
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "turkcell", "pasaj-apple-egitim.json")
-NS = "{http://base.google.com/ns/1.0}"
 SELLER = "Turkcell Satış A.Ş."
 CATS = ("Dizüstü Bilgisayarlar", "Masaüstü Bilgisayarlar")
 MAX_ITEMS, MAX_PER_FAMILY = 10, 2
 
 
 def g(item, tag):
-    el = item.find(NS + tag)
-    if el is None:
-        el = item.find("g:" + tag)
-    return (el.text or "").strip() if el is not None and el.text else ""
+    # Namespace'ten bagimsiz: g: on eki http/https veya hic tanimlanmamis olabilir.
+    for el in item:
+        if el.tag.rsplit("}", 1)[-1].split(":")[-1] == tag:
+            return (el.text or "").strip()
+    return ""
 
 
 def money(v):
@@ -55,7 +55,7 @@ def main():
     root = ET.fromstring(raw)
     best = {}
     for it in root.iter("item"):
-        title = (it.findtext("title") or "").strip()
+        title = g(it, "title")
         ptype = g(it, "product_type")
         if not title or not any(c in ptype for c in CATS):
             continue
