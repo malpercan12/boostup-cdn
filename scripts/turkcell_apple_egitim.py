@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Turkcell Pasaj - Apple Egitim (ogrenci/ogretmen) indirimli bilgisayarlar.
+
+Kaynak: Turkcell Apple XML feed'i (g:apple_price = "Ogrenci ve Ogretmene" fiyati).
+Cikti : turkcell/pasaj-apple-egitim.json -> Insider App Template 3534 (A/B varyantlari) okur.
+Kullanim: python3 scripts/turkcell_apple_egitim.py [FEED_URL] [CIKTI_JSON]
+Secim : stokta, satici Turkcell Satis A.S., Dizustu/Masaustu Bilgisayarlar,
+        0 < apple_price < sale_price; renk varyantlari tekillestirilir (en yuksek indirim kalir);
+        TL indirime gore azalan; aile basina en fazla 2 (neo/air/pro/imac/mini/studio); en fazla 10.
+"""
+import json
+import os
+import re
+import sys
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+
+FEED = "https://www.turkcell.com.tr/datafeed/CUSTOMFEED/appletemmuzfeed.xml"
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "turkcell", "pasaj-apple-egitim.json")
+NS = "{http://base.google.com/ns/1.0}"
+SELLER = "Turkcell Satış A.Ş."
+CATS = ("Dizüstü Bilgisayarlar", "Masaüstü Bilgisayarlar")
+MAX_ITEMS, MAX_PER_FAMILY = 10, 2
+
+
+def g(item, tag):
+    el = item.find(NS + tag)
+    if el is None:
+        el = item.find("g:" + tag)
+    return (el.text or "").strip() if el is not None and el.text else ""
+
+
+def money(v):
+    m = re.search(r"[\d.]+", v or "")
+    try:
+        return float(m.group(0)) if m else 0.0
+    except ValueError:
+        return 0.0
+
+
+def family(title):
+    t = title.lower()
+    for k in ("neo", "air", "imac", "mini", "studio", "pro"):  # "Mac Mini M5 Pro" -> mini
+        if k in t:
+            return k
+    return "other"
+
+
+def main():
+    feed = sys.argv[1] if len(sys.argv) > 1 else FEED
+    out_path = sys.argv[2] if len(sys.argv) > 2 else OUT
+    req = urllib.request.Request(feed, headers={"User-Agent": "Mozilla/5.0 (boostup-cdn feed bot)"})
+    raw = urllib.request.urlopen(req, timeout=60).read()
+    root = ET.fromstring(raw)
+    best = {}
+    for it in root.iter("item"):
+        title = (it.findtext("title") or "").strip()
+        ptype = g(it, "product_type")
+        if not title or not any(c in ptype for c in CATS):
+            continue
+        if g(it, "availability") != "in stock" or money(g(it, "stock_amount")) <= 0:
+            continue
+        if g(it, "seller") != SELLER:
+            continue
+        price, edu = money(g(it, "sale_price")) or money(g(it, "price")), money(g(it, "apple_price"))
+        if not (0 < edu < price):
+            continue
+        link, img = g(it, "link"), g(it, "image_link")
+        if not link.startswith("https://") or not img.startswith("https://"):
+            continue
+        color = g(it, "color")
+        model = title[: -len(color)].strip() if color and title.endswith(color) else title
+        p = {"id": g(it, "id"), "name": title, "img": img, "url": link,
+             "price": int(round(price)), "edu": int(round(edu)), "disc": int(round(price - edu)),
+             "pct": int(round((price - edu) / price * 100)), "family": family(title)}
+        cur = best.get(model)
+        if cur is None or p["disc"] > cur["disc"]:
+            best[model] = p
+    ranked = sorted(best.values(), key=lambda x: (-x["disc"], -x["pct"], x["price"]))
+    out, per = [], {}
+    for p in ranked:
+        if per.get(p["family"], 0) >= MAX_PER_FAMILY:
+            continue
+        per[p["family"]] = per.get(p["family"], 0) + 1
+        out.append({k: p[k] for k in ("id", "name", "img", "url", "price", "edu", "disc", "pct")})
+        if len(out) >= MAX_ITEMS:
+            break
+    if not out:
+        print("Uygun urun yok; mevcut dosya korunuyor.", file=sys.stderr)
+        return 1
+    data = {"generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "source": "turkcell-apple-xml:g:apple_price", "count": len(out), "products": out}
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    print("Yazildi:", out_path, len(out), "urun")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
