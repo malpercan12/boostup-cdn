@@ -5,7 +5,7 @@ name: Turkcell Pasaj Apple egitim indirimi
 # Yayin: https://malpercan12.github.io/boostup-cdn/turkcell/pasaj-apple-egitim.json
 on:
   schedule:
-    - cron: '41 */6 * * *'   # 6 saatte bir (oneriler is akisindan 18 dk sonra)
+    - cron: '11,41 * * * *'   # 30 dakikada bir (degisiklik yoksa commit atilmaz)
   workflow_dispatch:
 
 permissions:
