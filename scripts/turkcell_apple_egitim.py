@@ -21,6 +21,7 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "turkcell",
 SELLER = "Turkcell Satış A.Ş."
 CATS = ("Dizüstü Bilgisayarlar", "Masaüstü Bilgisayarlar")
 MAX_ITEMS, MAX_PER_FAMILY = 10, 2
+REFRESH_HOURS = 6  # urunler/fiyatlar ayniysa dosya en gec bu surede bir tazelenir (gereksiz commit olmasin)
 
 
 def g(item, tag):
@@ -45,6 +46,17 @@ def family(title):
         if k in t:
             return k
     return "other"
+
+
+def unchanged(out_path, products):
+    try:
+        with open(out_path, encoding="utf-8") as f:
+            old = json.load(f)
+        at = datetime.strptime(old.get("generatedAt", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - at).total_seconds()
+        return old.get("products") == products and 0 <= age < REFRESH_HOURS * 3600
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def main():
@@ -89,6 +101,9 @@ def main():
     if not out:
         print("Uygun urun yok; mevcut dosya korunuyor.", file=sys.stderr)
         return 1
+    if unchanged(out_path, out):
+        print("Urun/fiyat degisikligi yok; dosya ayni birakildi.")
+        return 0
     data = {"generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": "turkcell-apple-xml:g:apple_price", "count": len(out), "products": out}
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
