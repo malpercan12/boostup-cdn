@@ -5,8 +5,10 @@ Kaynak: Turkcell Apple XML feed'i (g:apple_price = "Ogrenci ve Ogretmene" fiyati
 Cikti : turkcell/pasaj-apple-egitim.json -> Insider App Template 3534 (A/B varyantlari) okur.
 Kullanim: python3 scripts/turkcell_apple_egitim.py [FEED_URL] [CIKTI_JSON]
 Secim : stokta, satici Turkcell Satis A.S., Dizustu/Masaustu Bilgisayarlar,
-        0 < apple_price < sale_price; renk varyantlari tekillestirilir (en yuksek indirim kalir);
-        TL indirime gore azalan; aile basina en fazla 2 (neo/air/pro/imac/mini/studio); en fazla 10.
+        0 < apple_price < sale_price; renk varyantlari tekillestirilir (en yuksek indirim, esitse en cok stok);
+        en fazla 10.
+Siralama: PRODUCT_ORDER doluysa yalnizca o Model Id'ler, listedeki sirayla yayinlanir (stokta olmayan atlanir).
+        PRODUCT_ORDER bossa TL indirime gore azalan; aile basina en fazla 2 (neo/air/pro/imac/mini/studio).
 """
 import json
 import os
@@ -21,6 +23,16 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "turkcell",
 SELLER = "Turkcell Satış A.Ş."
 CATS = ("Dizüstü Bilgisayarlar", "Masaüstü Bilgisayarlar")
 MAX_ITEMS, MAX_PER_FAMILY = 10, 2
+# Pasaj ekibinin (Sude, 30.12.2026) ilettigi urunler ve gosterim sirasi: g:id'nin ilk kismi = Model Id.
+PRODUCT_ORDER = (
+    "1179810",  # MacBook Neo A18 Pro 13 8GB 256GB
+    "1179809",  # MacBook Neo A18 Pro 13 Touch ID 8GB 512GB
+    "1179808",  # MacBook Air 13 M5 10C CPU 8C GPU 16GB 512GB
+    "1181649",  # Mac Mini M6 12C CPU 12C GPU 16GB 256GB
+    "1179806",  # MacBook Air 13 M5 10C CPU 10C GPU 16GB 1TB
+    "1179783",  # MacBook Air 15 M5 10C CPU 10C GPU 16GB 512GB
+    "1179807",  # MacBook Air 13 M5 10C CPU 10C GPU 24GB 1TB
+)
 REFRESH_HOURS = 6  # urunler/fiyatlar ayniysa dosya en gec bu surede bir tazelenir (gereksiz commit olmasin)
 
 
@@ -85,19 +97,31 @@ def main():
         model = title[: -len(color)].strip() if color and title.endswith(color) else title
         p = {"id": g(it, "id"), "name": title, "img": img, "url": link,
              "price": int(round(price)), "edu": int(round(edu)), "disc": int(round(price - edu)),
-             "pct": int(round((price - edu) / price * 100)), "family": family(title)}
+             "pct": int(round((price - edu) / price * 100)), "family": family(title),
+             "stock": money(g(it, "stock_amount"))}
         cur = best.get(model)
-        if cur is None or p["disc"] > cur["disc"]:
+        if cur is None or (p["disc"], p["stock"]) > (cur["disc"], cur["stock"]):
             best[model] = p
-    ranked = sorted(best.values(), key=lambda x: (-x["disc"], -x["pct"], x["price"]))
+    keys = ("id", "name", "img", "url", "price", "edu", "disc", "pct")
     out, per = [], {}
-    for p in ranked:
-        if per.get(p["family"], 0) >= MAX_PER_FAMILY:
-            continue
-        per[p["family"]] = per.get(p["family"], 0) + 1
-        out.append({k: p[k] for k in ("id", "name", "img", "url", "price", "edu", "disc", "pct")})
-        if len(out) >= MAX_ITEMS:
-            break
+    if PRODUCT_ORDER:
+        by_model = {}
+        for p in best.values():
+            by_model.setdefault(p["id"].split("-")[0], p)
+        for mid in PRODUCT_ORDER:
+            if mid in by_model:
+                out.append({k: by_model[mid][k] for k in keys})
+            else:
+                print("Listede ama su an gosterilemiyor (stok/egitim fiyati yok):", mid, file=sys.stderr)
+        out = out[:MAX_ITEMS]
+    else:
+        for p in sorted(best.values(), key=lambda x: (-x["disc"], -x["pct"], x["price"])):
+            if per.get(p["family"], 0) >= MAX_PER_FAMILY:
+                continue
+            per[p["family"]] = per.get(p["family"], 0) + 1
+            out.append({k: p[k] for k in keys})
+            if len(out) >= MAX_ITEMS:
+                break
     if not out:
         print("Uygun urun yok; mevcut dosya korunuyor.", file=sys.stderr)
         return 1
