@@ -1,26 +1,51 @@
 name: Turkcell Pasaj Apple egitim indirimi
+run-name: Apple egitim fiyatlari${{ inputs.zincir == 'true' && ' (30 dk zinciri)' || '' }}
 
 # Turkcell Apple feed'indeki g:apple_price (Ogrenci ve Ogretmene fiyati) alanindan
-# egitim indirimli bilgisayarlari secip App Template 3534'un (A/B) okudugu JSON'u yayinlar.
+# egitim indirimli bilgisayarlari secip Apple egitim popup'larinin (App Template 3574 / 3606) okudugu JSON'u yayinlar.
 # Yayin: https://malpercan12.github.io/boostup-cdn/turkcell/pasaj-apple-egitim.json
+#
+# NEDEN ZINCIR: GitHub "schedule" tetiklerini geciktirip atliyor (30 dk yerine gunde 3-5 calisma).
+# Bu yuzden her calisma bitince bir sonrakini baslatir; sonraki calisma "fiyat-30dk" environment'indaki
+# bekleme suresi (Settings > Environments > fiyat-30dk > Wait timer = 29 dk) kadar bekler.
+# Bekleme sirasinda runner kullanilmaz. schedule yalnizca zincir koparsa yeniden baslatmak icin durur.
+# DURDURMAK ICIN: Actions sekmesinden is akisini "Disable workflow" yap.
 on:
   schedule:
-    - cron: '11,41 * * * *'   # 30 dakikada bir (degisiklik yoksa commit atilmaz)
+    - cron: '11,41 * * * *'
   workflow_dispatch:
+    inputs:
+      zincir:
+        description: 'Ic kullanim: 30 dk bekleyip calis (elle calistirirken bos birak)'
+        required: false
+        default: ''
 
 permissions:
-  contents: write
-
-concurrency:
-  group: turkcell-apple-egitim
-  cancel-in-progress: false
+  contents: read
 
 jobs:
-  egitim:
+  bekle:
+    if: inputs.zincir == 'true'
     runs-on: ubuntu-latest
+    environment: fiyat-30dk
+    steps:
+      - run: echo "Bekleme suresi doldu."
+
+  egitim:
+    needs: bekle
+    if: always() && (needs.bekle.result == 'success' || needs.bekle.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: turkcell-apple-egitim
+      cancel-in-progress: false
     steps:
       - name: CDN reposu
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - uses: actions/setup-python@v5
         with:
@@ -42,3 +67,38 @@ jobs:
           git commit -m "Turkcell Apple egitim indirimi guncellendi"
           for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
           exit 1
+
+  sonraki:
+    # Feed gecici olarak hata verse bile zincir surer; "bekle" iptal/hata olursa surmez.
+    needs: [bekle, egitim]
+    if: always() && !cancelled() && (needs.bekle.result == 'success' || needs.bekle.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      WF: turkcell-apple-egitim.yml
+      ZINCIR: ${{ inputs.zincir }}
+    steps:
+      - name: Sonraki calismayi baslat
+        run: |
+          set -euo pipefail
+          # Guvenlik: bekleme ayari silinirse zincir art arda donmesin.
+          if [ "$ZINCIR" = "true" ]; then
+            basla=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" -q .created_at)
+            gecen=$(( $(date +%s) - $(date -d "$basla" +%s) ))
+            if [ "$gecen" -lt 900 ]; then
+              echo "::error::Bekleme suresi calismadi (${gecen} sn). fiyat-30dk environment'indaki Wait timer'i kontrol edin."
+              exit 1
+            fi
+          fi
+          # Zaten bekleyen/calisan baska bir zincir varsa ikincisini baslatma.
+          # Iki zincir olusursa yalnizca en yenisi devam eder.
+          diger=$(gh api "repos/$REPO/actions/workflows/$WF/runs?per_page=50" \
+            -q "[.workflow_runs[] | select(.status != \"completed\") | select(.display_title | contains(\"30 dk zinciri\")) | select(.id != $GITHUB_RUN_ID) | .id] | max // 0")
+          if [ "$ZINCIR" != "true" ] && [ "$diger" != "0" ]; then echo "Zincir zaten calisiyor: $diger"; exit 0; fi
+          if [ "$ZINCIR" = "true" ] && [ "$diger" -gt "$GITHUB_RUN_ID" ]; then echo "Daha yeni zincir var: $diger"; exit 0; fi
+          gh workflow run "$WF" -R "$REPO" --ref main -f zincir=true
+          echo "Sonraki calisma baslatildi."
